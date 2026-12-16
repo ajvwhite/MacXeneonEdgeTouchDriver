@@ -261,6 +261,33 @@ final class ConfigurationTests: XCTestCase {
         XCTAssertEqual(result.warnings.count, 1)
     }
 
+    func testAlphanumericSerialIsUnsetByDefaultAndOmittedWhenEncoded() throws {
+        XCTAssertNil(DriverConfiguration.defaults.display.alphanumericSerialNumber)
+        let encoded = String(decoding: try JSONEncoder().encode(DriverConfiguration.defaults), as: UTF8.self)
+        XCTAssertFalse(encoded.contains("alphanumericSerialNumber"))
+    }
+
+    func testAlphanumericSerialIsTrimmedAndKeptWithOtherDisplayDefaults() throws {
+        let url = try writeConfig(#"{ "display": { "alphanumericSerialNumber": " 0836A0000001 " } }"#)
+
+        let result = DriverConfiguration.load(from: url)
+        var expected = DriverConfiguration.defaults
+        expected.display.alphanumericSerialNumber = "0836A0000001"
+
+        XCTAssertEqual(result.configuration, expected)
+        XCTAssertTrue(result.warnings.isEmpty)
+    }
+
+    func testEmptyOrNullAlphanumericSerialLeavesSelectionUnchanged() throws {
+        let empty = DriverConfiguration.load(from: try writeConfig(#"{ "display": { "alphanumericSerialNumber": "  " } }"#))
+        XCTAssertEqual(empty.configuration, .defaults)
+        XCTAssertEqual(empty.warnings.count, 1)
+
+        let null = DriverConfiguration.load(from: try writeConfig(#"{ "display": { "alphanumericSerialNumber": null } }"#))
+        XCTAssertEqual(null.configuration, .defaults)
+        XCTAssertTrue(null.warnings.isEmpty)
+    }
+
     private func writeConfig(_ contents: String) throws -> URL {
         let directory = temporaryDirectory()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

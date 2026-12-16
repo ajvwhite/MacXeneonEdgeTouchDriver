@@ -136,6 +136,14 @@ public struct DriverConfiguration: Codable, Equatable, Sendable {
             if let value = display.serialNumber {
                 configuration.display.serialNumber = value
             }
+            if let value = display.alphanumericSerialNumber {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    warnings.append("display.alphanumericSerialNumber was empty and is ignored.")
+                } else {
+                    configuration.display.alphanumericSerialNumber = trimmed
+                }
+            }
             if let value = display.expectedWidth {
                 configuration.display.expectedWidth = clamp(value, to: 1...100_000, name: "display.expectedWidth", warnings: &warnings)
             }
@@ -238,6 +246,10 @@ public extension DriverConfiguration {
         public var serialNumber: UInt32?
         public var expectedWidth: Int
         public var expectedHeight: Int
+
+        /// Alphanumeric EDID serial of one panel. When set, it selects the display
+        /// and limits touch input to the controller on that panel's USB hub.
+        public var alphanumericSerialNumber: String? = nil
     }
 
     /// Window focus configuration.
@@ -324,6 +336,7 @@ private struct PartialDisplay: Decodable {
     var serialNumber: UInt32?
     var expectedWidth: Int?
     var expectedHeight: Int?
+    var alphanumericSerialNumber: String?
 }
 
 private struct PartialFocus: Decodable {

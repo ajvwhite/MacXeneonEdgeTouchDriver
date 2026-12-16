@@ -57,6 +57,12 @@ public final class HIDDeviceMonitor {
     private var usbIdentities: [HIDSourceID: HIDUSBPowerIdentity] = [:]
     private let sourcePowerResetHandler: ((HIDSourceID, HIDSourceRetirementFence) -> Void)?
     private let sourceNeutralHandler: ((HIDSourceID, HIDSourceRetirementFence) -> Void)?
+    private let panelSerialNumber: String?
+    private let panelLocationsProvider: (String) -> [UInt32]
+    private var devicesAwaitingPanel: [IOHIDDevice] = []
+
+    private static let panelLookupRetryLimit = 20
+    private static let panelLookupRetryInterval = DispatchTimeInterval.milliseconds(250)
 
     /// Creates a HID monitor for the Xeneon Edge touchscreen controller.
     ///
@@ -67,6 +73,10 @@ public final class HIDDeviceMonitor {
     ///     place of `touchEventHandler`, including duplicate pressed reports.
     ///   - sourceRemovalHandler: When supplied, receives source-specific removals
     ///     in place of the legacy source-blind `deviceRemovalHandler`.
+    ///   - panelSerialNumber: When supplied, only the controller on the USB hub
+    ///     of the panel with this serial is read. Controllers of other panels
+    ///     stay seized, so macOS does not use them as pointers, and are ignored.
+    ///     With nil every matching controller is read, as before.
     ///
     /// Each registration owns its parser. The former shared `parser:` injection
     /// parameter is intentionally removed; normalized callback usage is unchanged.
@@ -79,8 +89,12 @@ public final class HIDDeviceMonitor {
         observationHandler: ObservationHandler? = nil,
         sourceRemovalHandler: SourceRemovalHandler? = nil,
         sourceNeutralHandler: ((HIDSourceID, HIDSourceRetirementFence) -> Void)? = nil,
-        sourcePowerResetHandler: ((HIDSourceID, HIDSourceRetirementFence) -> Void)? = nil
+        sourcePowerResetHandler: ((HIDSourceID, HIDSourceRetirementFence) -> Void)? = nil,
+        panelSerialNumber: String? = nil,
+        panelLocationsProvider: ((String) -> [UInt32])? = nil
     ) {
+        self.panelSerialNumber = panelSerialNumber
+        self.panelLocationsProvider = panelLocationsProvider ?? XeneonPanelUSBLocation.locations(ofDevicesWithSerial:)
         self.manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
         self.eventQueue = eventQueue
         self.touchEventHandler = touchEventHandler
@@ -160,6 +174,7 @@ public final class HIDDeviceMonitor {
 
         precondition(Thread.isMainThread, "HID monitoring must stop on the main thread.")
         isStarted = false
+        devicesAwaitingPanel.removeAll()
         powerResetTracker.invalidate()
         usbIdentities.removeAll()
         lastSourceLossTimestamp = mach_absolute_time()
@@ -175,10 +190,52 @@ public final class HIDDeviceMonitor {
     }
 
     fileprivate func handleDeviceMatched(_ device: IOHIDDevice) {
+        handleDeviceMatched(device, panelLookupAttempt: 0)
+    }
+
+    /// Decides whether a matched controller belongs to the configured panel.
+    /// Returns true when its reports should be read.
+    private func belongsToConfiguredPanel(_ device: IOHIDDevice, attempt: Int) -> Bool {
+        guard let panelSerialNumber else { return true }
+        let location = (IOHIDDeviceGetProperty(device, kIOHIDLocationIDKey as CFString) as? NSNumber)?.uint32Value
+        let place = location.map { String(format: "0x%08X", $0) } ?? "unknown"
+        let waiting = devicesAwaitingPanel.contains(where: { CFEqual($0, device) })
+        // A retry for a controller that was removed in the meantime ends here.
+        guard attempt == 0 || waiting else { return false }
+
+        switch XeneonPanelUSBLocation.decide(
+            controllerLocation: location, panelLocations: panelLocationsProvider(panelSerialNumber)
+        ) {
+        case .accept:
+            devicesAwaitingPanel.removeAll { CFEqual($0, device) }
+            return true
+        case .reject:
+            devicesAwaitingPanel.removeAll { CFEqual($0, device) }
+            DriverLoggers.log(.notice, category: .hid,
+                "Ignoring Xeneon Edge HID device at USB location \(place): it is not on the hub of panel \(panelSerialNumber).")
+            return false
+        case .panelNotFound:
+            // The controller can enumerate just before its panel's own USB device.
+            guard attempt < Self.panelLookupRetryLimit else {
+                devicesAwaitingPanel.removeAll { CFEqual($0, device) }
+                DriverLoggers.log(.error, category: .hid,
+                    "No USB device reports serial \(panelSerialNumber); ignoring the Xeneon Edge HID device at USB location \(place). Check display.alphanumericSerialNumber.")
+                return false
+            }
+            if !waiting { devicesAwaitingPanel.append(device) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.panelLookupRetryInterval) { [weak self] in
+                self?.handleDeviceMatched(device, panelLookupAttempt: attempt + 1)
+            }
+            return false
+        }
+    }
+
+    private func handleDeviceMatched(_ device: IOHIDDevice, panelLookupAttempt: Int) {
         precondition(Thread.isMainThread, "HID callbacks must use the main run loop.")
         guard isStarted, !reportRegistrations.contains(where: { $0.matches(device) }) else {
             return
         }
+        guard belongsToConfiguredPanel(device, attempt: panelLookupAttempt) else { return }
 
         let registration = HIDReportRegistration(
             device: device,
@@ -218,6 +275,9 @@ public final class HIDDeviceMonitor {
         precondition(Thread.isMainThread, "HID callbacks must use the main run loop.")
         guard isStarted else { return }
         let removed = reportRegistrations.filter { $0.matches(device) }
+        devicesAwaitingPanel.removeAll { CFEqual($0, device) }
+        // A controller that was never read cannot have an active gesture.
+        if panelSerialNumber != nil, removed.isEmpty { return }
         if !removed.isEmpty { lastSourceLossTimestamp = mach_absolute_time() }
         for registration in removed {
             if let identity = usbIdentities.removeValue(forKey: registration.input.sourceID) {

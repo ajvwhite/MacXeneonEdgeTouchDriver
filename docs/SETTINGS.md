@@ -32,6 +32,7 @@ All fields are optional. Edit the existing file with a plain-text editor, keep i
     "vendorNumber": 3672,
     "modelNumber": 60672,
     "serialNumber": null,
+    "alphanumericSerialNumber": null,
     "expectedWidth": 2560,
     "expectedHeight": 720
   },
@@ -60,6 +61,8 @@ All fields are optional. Edit the existing file with a plain-text editor, keep i
 Display matching requires the configured vendor and model and valid display bounds. If `display.serialNumber` is set, only displays with that serial are eligible. Matching `display.expectedWidth` and `display.expectedHeight` is preferred; if none match those dimensions, all otherwise eligible displays are considered.
 
 If several displays match equally well, the driver pauses touch input rather than guessing. It cancels any current gesture and resumes when there is one clear match. Set `display.serialNumber` or disconnect an extra matching display to resolve the tie. A serial number only helps if the displays report different serials. Restart after changing the config. This driver supports one touch panel.
+
+Two Xeneon Edge panels report the same `serialNumber`, so that setting cannot separate them. Set `display.alphanumericSerialNumber` instead to choose one panel. It is the serial number that System Information > USB shows for the `XENEON EDGE` device of that panel (for example `"0836A0000001"`); `ioreg -l | grep AlphanumericSerialNumber` lists the same values. With this setting the driver maps touch to the display with that serial and reads only the touchscreen controller on the same panel's USB hub. Touches on any other Edge are ignored, and macOS does not use them as a pointer either. If no connected display has that serial, touch input pauses; the driver never falls back to another panel. Leave it out or `null` to keep the behavior described above. This lookup has only been tested on Apple silicon.
 
 `focus.restorePreviousWindow` defaults to `true`. The driver remembers the window and text field you were using before a touch and tries to return focus there afterward. Set it to `false` to leave the touched app active.
 
