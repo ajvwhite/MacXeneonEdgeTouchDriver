@@ -24,6 +24,9 @@ public struct DisplaySnapshot: Equatable {
     /// Physical pixel height.
     public let pixelsHigh: Int
 
+    /// Alphanumeric EDID serial. Read only when the configuration selects by it.
+    public let alphanumericSerialNumber: String?
+
     /// Creates a display snapshot for matching or tests.
     public init(
         displayID: CGDirectDisplayID,
@@ -32,7 +35,8 @@ public struct DisplaySnapshot: Equatable {
         serialNumber: UInt32,
         bounds: CGRect,
         pixelsWide: Int,
-        pixelsHigh: Int
+        pixelsHigh: Int,
+        alphanumericSerialNumber: String? = nil
     ) {
         self.displayID = displayID
         self.vendorNumber = vendorNumber
@@ -41,6 +45,7 @@ public struct DisplaySnapshot: Equatable {
         self.bounds = bounds
         self.pixelsWide = pixelsWide
         self.pixelsHigh = pixelsHigh
+        self.alphanumericSerialNumber = alphanumericSerialNumber
     }
 }
 
@@ -65,7 +70,19 @@ public final class DisplayResolver {
 
     /// Creates a display resolver using the effective configuration.
     public convenience init(configuration: DriverConfiguration.Display = DriverConfiguration.defaults.display) {
-        self.init(configuration: configuration, activeDisplayProvider: Self.activeDisplaySnapshots)
+        // Without the alphanumeric selector the provider reads exactly what it
+        // always has; the extra lookup only runs for displays it could select.
+        guard configuration.alphanumericSerialNumber != nil else {
+            self.init(configuration: configuration, activeDisplayProvider: { Self.activeDisplaySnapshots() })
+            return
+        }
+        self.init(configuration: configuration, activeDisplayProvider: {
+            Self.activeDisplaySnapshots { displayID in
+                guard CGDisplayVendorNumber(displayID) == configuration.vendorNumber,
+                      CGDisplayModelNumber(displayID) == configuration.modelNumber else { return nil }
+                return DisplayAlphanumericSerial.read(displayID: displayID)
+            }
+        })
     }
 
     init(
@@ -120,12 +137,21 @@ public final class DisplayResolver {
             serialMatches = vendorModelMatches
         }
 
-        let sizeMatches = serialMatches.filter { display in
+        let panelMatches: [DisplaySnapshot]
+        if let wanted = configuration.alphanumericSerialNumber {
+            panelMatches = serialMatches.filter { display in
+                display.alphanumericSerialNumber.map { DisplayAlphanumericSerial.matches($0, wanted) } ?? false
+            }
+        } else {
+            panelMatches = serialMatches
+        }
+
+        let sizeMatches = panelMatches.filter { display in
             display.pixelsWide == configuration.expectedWidth &&
             display.pixelsHigh == configuration.expectedHeight
         }
 
-        let bestMatches = sizeMatches.isEmpty ? serialMatches : sizeMatches
+        let bestMatches = sizeMatches.isEmpty ? panelMatches : sizeMatches
         let match = bestMatches.count == 1 ? bestMatches.first : nil
         recordDiagnostic(
             displays: displays,
@@ -179,12 +205,14 @@ public final class DisplayResolver {
             let coordinates = [bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height]
                 .map(Self.diagnosticCoordinate).joined(separator: ",")
             return "{id=\(display.displayID) vendor=\(display.vendorNumber) model=\(display.modelNumber) " +
-                "serial=\(display.serialNumber) bounds=(\(coordinates)) " +
+                "serial=\(display.serialNumber)\(display.alphanumericSerialNumber.map { " alphanumericSerial=\($0)" } ?? "") " +
+                "bounds=(\(coordinates)) " +
                 "pixels=\(display.pixelsWide)x\(display.pixelsHigh) validBounds=\(Self.hasValidBounds(display))}"
         }.joined(separator: ", ")
         let vendor = configuration.vendorNumber.map { String($0) } ?? "unset"
         let model = configuration.modelNumber.map { String($0) } ?? "unset"
-        let serial = configuration.serialNumber.map { String($0) } ?? "any"
+        var serial = configuration.serialNumber.map { String($0) } ?? "any"
+        if let wanted = configuration.alphanumericSerialNumber { serial += " alphanumericSerial=\(wanted)" }
         diagnosticLog(.debug, .display,
             "Display selection: \(outcome); target vendor=\(vendor) model=\(model) serial=\(serial) " +
             "pixels=\(configuration.expectedWidth)x\(configuration.expectedHeight); candidates=[\(details)]")
@@ -197,7 +225,12 @@ public final class DisplayResolver {
             diagnosticCoordinateKey(bounds.origin.x), diagnosticCoordinateKey(bounds.origin.y),
             diagnosticCoordinateKey(bounds.size.width), diagnosticCoordinateKey(bounds.size.height),
             UInt64(bitPattern: Int64(display.pixelsWide)), UInt64(bitPattern: Int64(display.pixelsHigh))
-        ]
+        ] + (display.alphanumericSerialNumber.map { [diagnosticTextKey($0)] } ?? [])
+    }
+
+    private static func diagnosticTextKey(_ text: String) -> UInt64 {
+        // FNV-1a: stable within and across runs, unlike Hasher.
+        text.utf8.reduce(0xcbf2_9ce4_8422_2325) { ($0 ^ UInt64($1)) &* 0x0000_0100_0000_01b3 }
     }
 
     private static func diagnosticCoordinateKey(_ value: CGFloat) -> UInt64 {
@@ -225,7 +258,9 @@ public final class DisplayResolver {
             bounds.minX < bounds.maxX && bounds.minY < bounds.maxY
     }
 
-    private static func activeDisplaySnapshots() -> [DisplaySnapshot] {
+    private static func activeDisplaySnapshots(
+        alphanumericSerial: (CGDirectDisplayID) -> String? = { _ in nil }
+    ) -> [DisplaySnapshot] {
         var displayCount: UInt32 = 0
         let countResult = CGGetActiveDisplayList(0, nil, &displayCount)
         guard countResult == .success else {
@@ -240,10 +275,12 @@ public final class DisplayResolver {
             return []
         }
 
-        return displayIDs.prefix(Int(displayCount)).map(makeSnapshot)
+        return displayIDs.prefix(Int(displayCount)).map {
+            makeSnapshot(displayID: $0, alphanumericSerialNumber: alphanumericSerial($0))
+        }
     }
 
-    private static func makeSnapshot(displayID: CGDirectDisplayID) -> DisplaySnapshot {
+    private static func makeSnapshot(displayID: CGDirectDisplayID, alphanumericSerialNumber: String?) -> DisplaySnapshot {
         DisplaySnapshot(
             displayID: displayID,
             vendorNumber: CGDisplayVendorNumber(displayID),
@@ -251,7 +288,8 @@ public final class DisplayResolver {
             serialNumber: CGDisplaySerialNumber(displayID),
             bounds: CGDisplayBounds(displayID),
             pixelsWide: CGDisplayPixelsWide(displayID),
-            pixelsHigh: CGDisplayPixelsHigh(displayID)
+            pixelsHigh: CGDisplayPixelsHigh(displayID),
+            alphanumericSerialNumber: alphanumericSerialNumber
         )
     }
 }

@@ -177,6 +177,38 @@ final class DisplayResolverTests: XCTestCase {
         }
     }
 
+    func testAlphanumericSerialSelectsOneOfTwoIdenticalPanels() {
+        var configuration = DriverConfiguration.defaults.display
+        configuration.alphanumericSerialNumber = "0836A0000001"
+        let resolver = DisplayResolver(configuration: configuration, activeDisplayProvider: { [] })
+        let other = xeneonDisplay(displayID: 3, alphanumericSerialNumber: "0164A0000002")
+        let wanted = xeneonDisplay(displayID: 1, alphanumericSerialNumber: " 0836A0000001 ")
+
+        for displays in [[other, wanted], [wanted, other]] {
+            XCTAssertEqual(resolver.resolve(from: displays), wanted)
+        }
+    }
+
+    func testAlphanumericSerialNeverFallsBackToAnotherPanel() {
+        var configuration = DriverConfiguration.defaults.display
+        configuration.alphanumericSerialNumber = "0836A0000001"
+        let resolver = DisplayResolver(configuration: configuration, activeDisplayProvider: { [] })
+
+        // The other panel alone, and a panel whose serial could not be read.
+        XCTAssertNil(resolver.resolve(from: [xeneonDisplay(displayID: 3, alphanumericSerialNumber: "0164A0000002")]))
+        XCTAssertNil(resolver.resolve(from: [xeneonDisplay(displayID: 3)]))
+    }
+
+    func testTwoIdenticalPanelsStayAmbiguousWithoutAlphanumericSerial() {
+        let resolver = DisplayResolver(activeDisplayProvider: { [] })
+        let displays = [
+            xeneonDisplay(displayID: 1, alphanumericSerialNumber: "0836A0000001"),
+            xeneonDisplay(displayID: 3, alphanumericSerialNumber: "0164A0000002")
+        ]
+
+        XCTAssertNil(resolver.resolve(from: displays))
+    }
+
     func testRejectsInvalidBounds() {
         let resolver = DisplayResolver()
         let invalidBounds: [CGRect] = [
@@ -452,7 +484,8 @@ final class DisplayResolverTests: XCTestCase {
         serialNumber: UInt32 = CapturedXeneonDisplay.observedSerialNumber,
         bounds: CGRect = CGRect(x: 100, y: 200, width: 2_560, height: 720),
         pixelsWide: Int = 2_560,
-        pixelsHigh: Int = 720
+        pixelsHigh: Int = 720,
+        alphanumericSerialNumber: String? = nil
     ) -> DisplaySnapshot {
         DisplaySnapshot(
             displayID: displayID,
@@ -461,7 +494,8 @@ final class DisplayResolverTests: XCTestCase {
             serialNumber: serialNumber,
             bounds: bounds,
             pixelsWide: pixelsWide,
-            pixelsHigh: pixelsHigh
+            pixelsHigh: pixelsHigh,
+            alphanumericSerialNumber: alphanumericSerialNumber
         )
     }
 }

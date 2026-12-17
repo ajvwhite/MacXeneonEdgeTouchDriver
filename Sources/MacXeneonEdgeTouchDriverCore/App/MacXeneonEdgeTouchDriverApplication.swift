@@ -77,7 +77,8 @@ public final class MacXeneonEdgeTouchDriverApplication {
         },
         sourcePowerResetHandler: { [weak self] sourceID, fence in
             self?.handleSourcePowerReset(sourceID, fence: fence)
-        }
+        },
+        panelSerialNumber: configuration.display.alphanumericSerialNumber
     )
 
     private struct SourceContact {
